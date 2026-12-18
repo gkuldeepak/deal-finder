@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+# Local runtime state (persisted to the `state` branch in GitHub Actions, never committed to main)
+state/
+*.db
+*.db-journal
+*.db.gz
+*.db.gz.bak
+logs/
+.env

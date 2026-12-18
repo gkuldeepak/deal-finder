@@ -1,0 +1,104 @@
+name: Deal Finder
+
+on:
+  schedule:
+    # Every 15 minutes (GitHub may delay scheduled runs under load). Keep scan.interval_minutes in
+    # config/config.yaml in sync. Private repositories: use "*/30 * * * *" or slower (see README).
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: find deals but do not send them to Telegram"
+        type: boolean
+        default: false
+      merchants:
+        description: "Only these merchant keys, comma separated (empty = all enabled)"
+        type: string
+        default: ""
+
+# Least privilege: write access only to repository contents (to push the `state` branch) and
+# actions (to keep the schedule from being auto-disabled after 60 days without commits).
+permissions:
+  contents: write
+  actions: write
+
+# Never run two executions at once: they would race on the persisted state.
+concurrency:
+  group: deal-finder
+  cancel-in-progress: false
+
+env:
+  STATE_BRANCH: state
+  STATE_DIR: state
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  find-deals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install --disable-pip-version-check -q -r requirements.txt
+
+      - name: Restore persistent state
+        id: restore
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/state_restore.sh
+
+      - name: Find deals and notify
+        id: run
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ONLINE_SHOPPING_CHAT_ID: ${{ secrets.ONLINE_SHOPPING_CHAT_ID }}
+          QUICK_COMMERCE_CHAT_ID: ${{ secrets.QUICK_COMMERCE_CHAT_ID }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          AMAZON_CREATORS_CREDENTIAL_ID: ${{ secrets.AMAZON_CREATORS_CREDENTIAL_ID }}
+          AMAZON_CREATORS_CREDENTIAL_SECRET: ${{ secrets.AMAZON_CREATORS_CREDENTIAL_SECRET }}
+          AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
+          FLIPKART_AFFILIATE_ID: ${{ secrets.FLIPKART_AFFILIATE_ID }}
+          FLIPKART_AFFILIATE_TOKEN: ${{ secrets.FLIPKART_AFFILIATE_TOKEN }}
+          DEALBOT_LOCATIONS_JSON: ${{ secrets.DEALBOT_LOCATIONS_JSON }}
+          DEALBOT_DRY_RUN: ${{ inputs.dry_run && 'true' || '' }}
+          MERCHANTS: ${{ inputs.merchants }}
+        run: python -m dealbot run --state-dir "$STATE_DIR" --merchants "$MERCHANTS"
+
+      - name: Save persistent state
+        # Runs even if the previous step failed or was cancelled, but never when the restore failed
+        # (that would replace real history with an empty database).
+        if: always() && steps.restore.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash scripts/state_save.sh
+
+      - name: Upload execution log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dealbot-log-${{ github.run_id }}
+          path: state/logs/
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Keep schedule alive
+        # Public repositories: GitHub disables schedules after 60 days without repository activity.
+        # Re-enabling the (already enabled) workflow once a day resets that timer.
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 15 ]; then
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/deal-finder.yml/enable" && echo "schedule refreshed"
+          fi

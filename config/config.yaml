@@ -1,0 +1,244 @@
+# =============================================================================================
+#  Deal Finder configuration
+#  Secrets are NEVER put in this file - only the names of the environment variables / GitHub
+#  Secrets that hold them. Every key is optional: omitted keys use the defaults shown here.
+# =============================================================================================
+
+app:
+  dry_run: false                 # true = evaluate deals and log the messages, but send nothing
+  log_level: INFO                # DEBUG | INFO | WARNING | ERROR
+  max_runtime_seconds: 780       # soft budget per execution (job hard timeout is 20 min)
+  reporting_timezone: Asia/Kolkata
+
+deals:
+  min_discount_percent: 50       # Condition A threshold (verified discount, not the merchant's claim)
+  cooldown_minutes: 180          # never re-post the same product within this window
+  include_conditional_offers: true   # bank / card / membership prices (labelled in the message)
+  count_cashback_in_effective_price: false   # cashback arrives later: tracked separately by default
+  min_effective_price: 49        # ignore very cheap items (samples, freebies, data errors)
+  max_notifications_per_run: 15
+  max_notifications_per_merchant_per_run: 5
+  historical_low:                # Condition B: lowest price since tracking began
+    enabled: true
+    min_tracking_days: 7         # never call something a "low" on first sight
+    min_observations: 4
+    min_drop_percent: 1.0        # must beat the previous low by at least this much
+  verification:                  # genuine-discount checks
+    reference_window_days: 30
+    min_history_hours: 48
+    min_history_points: 3
+    use_cross_merchant_reference: true
+    trust_listed_price_without_history: false   # true = accept MRP for brand-new products (riskier)
+    max_unverified_discount_percent: 75
+    max_listed_to_market_ratio: 1.6
+
+categories:
+  enabled: [all]                 # or a list, e.g. ["Mobile Phones", "Electronics", "Grocery"]
+  disabled: []
+  # Available: Mobile Phones, Laptops & Computers, Electronics, Home Appliances, Kitchen Appliances,
+  # Fashion, Footwear, Beauty & Personal Care, Grocery, Fruits & Vegetables, Dairy, Snacks & Beverages,
+  # Household Essentials, Furniture, Gaming, Sports & Fitness, Baby Products, Health & Wellness,
+  # General Merchandise
+
+scan:
+  interval_minutes: 15           # keep in sync with the cron in .github/workflows/deal-finder.yml
+  request_timeout_seconds: 20
+  max_retries: 3
+  max_concurrency: 8
+  default_rate_limit_per_second: 1.0
+  product_check_min_minutes: 15  # volatile products / active deals
+  product_check_max_minutes: 720 # stable products back off up to this
+  source_max_interval_minutes: 240
+  circuit_breaker_threshold: 5
+  circuit_breaker_cooldown_minutes: 60
+  respect_robots_txt: true
+
+budget:
+  repository_visibility: public  # public = free standard runners; private = 2,000 free minutes / month
+  monthly_minutes_limit: 2000
+  safety_margin_percent: 15
+  overhead_seconds_per_run: 40   # checkout + setup time billed in addition to the app's own runtime
+
+storage:
+  state_dir: state
+  db_file: deals.db
+  raw_history_days: 120          # older price changes are aggregated into daily rows
+  keep_run_summaries: 2000
+  keep_notifications_days: 120
+  vacuum_every_runs: 96
+
+telegram:
+  bot_token_env: TELEGRAM_BOT_TOKEN
+  admin_chat_id_env: ADMIN_CHAT_ID
+  send_interval_seconds: 3.5     # Telegram allows ~20 messages/minute per group
+  disable_web_page_preview: false
+  groups:
+    online:
+      chat_id_env: ONLINE_SHOPPING_CHAT_ID
+      enabled: true
+    quick_commerce:
+      chat_id_env: QUICK_COMMERCE_CHAT_ID
+      enabled: true
+
+# Locations for location-dependent (quick-commerce) merchants. Use public city-level PIN codes here;
+# to keep a private address out of a public repo, put the list in the DEALBOT_LOCATIONS_JSON secret.
+locations:
+  - id: mumbai-central
+    city: Mumbai
+    pincode: "400008"
+    locality: Mumbai Central
+    enabled: true
+  - id: bengaluru-indiranagar
+    city: Bengaluru
+    pincode: "560038"
+    locality: Indiranagar
+    enabled: false
+  - id: delhi-cp
+    city: New Delhi
+    pincode: "110001"
+    locality: Connaught Place
+    enabled: false
+
+# Manually configured offers (e.g. a published bank offer). They are validated (dates, min order,
+# max discount, location, exclusivity) and applied to matching products. Example (disabled):
+offers:
+  - id: example-hdfc-croma
+    merchant: croma
+    kind: bank
+    title: "10% instant discount with HDFC Bank credit cards"
+    percent: 10
+    max_discount: 1500
+    min_order_value: 5000
+    bank: HDFC Bank
+    card_type: credit
+    expires_at: "2026-12-31T23:59:59+05:30"
+    enabled: false
+
+merchants:
+  # ---------------- Group 1: online shopping -----------------------------------------------
+  shopify:
+    enabled: true
+    group: online
+    rate_limit_per_second: 1.0   # per store
+    page_size: 250
+    max_pages_per_store: 8
+    scan_interval_minutes: 30    # adaptive: grows while a store's catalogue is unchanged
+    store_concurrency: 4
+    stores:
+      - {id: boat, name: boAt, domain: boat-lifestyle.com, category: Electronics}
+      - {id: noise, name: Noise, domain: gonoise.com, category: Electronics}
+      - {id: boult, name: Boult, domain: boultaudio.com, category: Electronics}
+      - {id: fireboltt, name: Fire-Boltt, domain: www.fireboltt.com, category: Electronics}
+      - {id: ptron, name: pTron, domain: www.ptron.in, category: Electronics}
+      - {id: ambrane, name: Ambrane, domain: www.ambraneindia.com, category: Electronics}
+      - {id: portronics, name: Portronics, domain: www.portronics.com, category: Electronics}
+      - {id: zebronics, name: Zebronics, domain: www.zebronics.com, category: Electronics}
+      - {id: sugar, name: SUGAR Cosmetics, domain: in.sugarcosmetics.com, category: "Beauty & Personal Care"}
+      - {id: mamaearth, name: Mamaearth, domain: www.mamaearth.in, category: "Beauty & Personal Care"}
+      - {id: plum, name: Plum, domain: plumgoodness.com, category: "Beauty & Personal Care"}
+      - {id: mcaffeine, name: mCaffeine, domain: www.mcaffeine.com, category: "Beauty & Personal Care"}
+      - {id: minimalist, name: Minimalist, domain: beminimalist.co, category: "Beauty & Personal Care"}
+      - {id: pilgrim, name: Pilgrim, domain: discoverpilgrim.com, category: "Beauty & Personal Care"}
+      - {id: dermaco, name: The Derma Co, domain: thedermaco.com, category: "Beauty & Personal Care"}
+      - {id: beardo, name: Beardo, domain: www.beardo.in, category: "Beauty & Personal Care"}
+      - {id: bombayshaving, name: Bombay Shaving Company, domain: www.bombayshavingcompany.com, category: "Beauty & Personal Care"}
+      - {id: bellavita, name: Bella Vita Organic, domain: www.bellavitaorganic.com, category: "Beauty & Personal Care"}
+      - {id: snitch, name: Snitch, domain: www.snitch.co.in, category: Fashion}
+      - {id: libas, name: Libas, domain: www.libas.in, category: Fashion}
+      - {id: rarerabbit, name: Rare Rabbit, domain: thehouseofrare.com, category: Fashion}
+      - {id: xyxx, name: XYXX, domain: xyxxcrew.com, category: Fashion}
+      - {id: mokobara, name: Mokobara, domain: mokobara.com, category: Fashion}
+      - {id: campus, name: Campus Shoes, domain: www.campusshoes.com, category: Footwear}
+      - {id: neemans, name: "Neeman's", domain: www.neemans.com, category: Footwear}
+      - {id: sleepcompany, name: The Sleep Company, domain: thesleepcompany.in, category: Furniture}
+      - {id: wonderchef, name: Wonderchef, domain: www.wonderchef.com, category: Kitchen Appliances}
+      - {id: milton, name: Milton, domain: www.milton.in, category: Kitchen Appliances}
+      - {id: agaro, name: AGARO, domain: www.agarolifestyle.com, category: Home Appliances}
+      - {id: farmley, name: Farmley, domain: www.farmley.com, category: "Snacks & Beverages"}
+      - {id: trueelements, name: True Elements, domain: www.true-elements.com, category: "Snacks & Beverages"}
+      - {id: yogabar, name: Yogabar, domain: www.yogabars.in, category: "Snacks & Beverages"}
+      - {id: opensecret, name: Open Secret, domain: www.opensecret.in, category: "Snacks & Beverages"}
+      - {id: slurrpfarm, name: Slurrp Farm, domain: slurrpfarm.com, category: "Snacks & Beverages"}
+      - {id: sleepyowl, name: Sleepy Owl, domain: sleepyowl.co, category: "Snacks & Beverages"}
+      - {id: bluetokai, name: Blue Tokai, domain: bluetokaicoffee.com, category: "Snacks & Beverages"}
+      - {id: ragecoffee, name: Rage Coffee, domain: www.ragecoffee.com, category: "Snacks & Beverages"}
+
+  croma:
+    enabled: true
+    group: online
+    rate_limit_per_second: 0.5
+    pincode: "400049"            # Croma prices/stock are PIN-code specific
+    # Croma category ids: 1 Phones & Wearables, 3 Computers & Tablets, 5 Home Appliances, 7 Gaming,
+    # 8 Accessories, 11 Health & Fitness, 392 LED TVs (subcategories also work, e.g. 10 Mobile Phones)
+    categories: ["1", "3", "5", "7", "8", "392"]
+    sorts: [":relevance"]
+    fixed_pages_per_category: 2  # always scanned
+    rotating_pages_per_category: 2   # deeper pages rotate across runs (incremental discovery)
+    scan_interval_minutes: 30
+
+  vijaysales:
+    enabled: true
+    group: online
+    rate_limit_per_second: 0.7
+    sitemaps: ["https://www.vijaysales.com/products-sitemap.xml"]
+    listing_pages: ["https://www.vijaysales.com/", "https://www.vijaysales.com/sale"]
+    pages_per_run: 40            # product pages fetched per execution
+    sitemap_refresh_hours: 24
+    listing_refresh_minutes: 120
+    product_recheck_hours: 24
+
+  amazon:                        # official Creators API - needs Associates account + credentials
+    enabled: false
+    group: online
+    rate_limit_per_second: 0.9   # initial Creators API limit is 1 request/second
+    marketplace: www.amazon.in
+    credential_env:
+      credential_id: AMAZON_CREATORS_CREDENTIAL_ID
+      credential_secret: AMAZON_CREATORS_CREDENTIAL_SECRET
+      partner_tag: AMAZON_PARTNER_TAG
+    append_partner_tag: true     # Creators API access depends on referred sales, so keep your tag
+    searches_per_run: 8
+    pages_per_search: 2
+    refresh_per_run: 50
+    searches:
+      - {keywords: smartphone, search_index: Electronics, min_saving_percent: 30}
+      - {keywords: laptop, search_index: Computers, min_saving_percent: 30}
+      - {keywords: headphones, search_index: Electronics, min_saving_percent: 50}
+      - {keywords: smart watch, search_index: Electronics, min_saving_percent: 50}
+      - {keywords: air fryer, search_index: HomeAndKitchen, min_saving_percent: 40}
+      - {keywords: mixer grinder, search_index: HomeAndKitchen, min_saving_percent: 40}
+      - {keywords: running shoes, search_index: Shoes, min_saving_percent: 50}
+      - {keywords: t-shirt, search_index: Apparel, min_saving_percent: 60}
+      - {keywords: face serum, search_index: Beauty, min_saving_percent: 40}
+      - {keywords: dry fruits, search_index: GroceryAndGourmetFood, min_saving_percent: 30}
+      - {keywords: protein powder, search_index: HealthPersonalCare, min_saving_percent: 40}
+      - {keywords: gaming mouse, search_index: VideoGames, min_saving_percent: 40}
+
+  flipkart:                      # official Affiliate API - needs affiliate id + token
+    enabled: false
+    group: online
+    rate_limit_per_second: 2
+    credential_env:
+      affiliate_id: FLIPKART_AFFILIATE_ID
+      affiliate_token: FLIPKART_AFFILIATE_TOKEN
+    append_affiliate_id: true
+    categories: [mobiles, laptops, televisions, wearable_smart_devices, home_appliances, kitchen_appliances, footwear]
+    pages_per_category_per_run: 2
+    refresh_per_run: 40
+
+  # The merchants below cannot be integrated through a free, permitted source today. They are listed so the
+  # run summary documents why; enabling them has no effect (see README "Merchant integration limitations").
+  myntra: {enabled: false}
+  ajio: {enabled: false}
+  nykaa: {enabled: false}
+  reliance_digital: {enabled: false}
+  tata_cliq: {enabled: false}
+  samsung_india: {enabled: false}
+
+  # ---------------- Group 2: quick commerce ------------------------------------------------
+  zepto: {enabled: false, group: quick_commerce}
+  blinkit: {enabled: false, group: quick_commerce}
+  swiggy_instamart: {enabled: false, group: quick_commerce}
+  bigbasket: {enabled: false, group: quick_commerce}
+  jiomart: {enabled: false, group: quick_commerce}
+  flipkart_minutes: {enabled: false, group: quick_commerce}
