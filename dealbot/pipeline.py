@@ -25,7 +25,7 @@ from .qualify import REJECT_INVALID, REJECT_OOS, qualify
 from .scheduling import decide, next_interval
 from .summary import RunSummary
 from .telegram import TelegramNotifier, chat_ref, format_message
-from .timeutil import DAY, Deadline, now_ts
+from .timeutil import DAY, Deadline, now_ts, to_ist
 from .verify import discount_pct, reference_price
 
 log = logging.getLogger("dealbot")
@@ -107,6 +107,19 @@ class Pipeline:
                     ms.note = "HTTP 429 - resumes next run"
                 if st.errors and not ms.note:
                     ms.note = "; ".join(dict.fromkeys(st.errors))[:200]
+            # active merchants that were not due this run: show them as waiting, not missing
+            for a in self.adapters:
+                for mk in a.merchant_keys():
+                    if mk in http.stats:
+                        continue
+                    ms = self.summary.m(self._mname(mk))
+                    nxt = self.db.source_get(mk).get("next_scan") or 0
+                    if http.is_open(mk):
+                        ms.status, ms.note = "circuit open", "paused after repeated failures"
+                    elif nxt > self.now:
+                        ms.status, ms.note = "waiting", f"not due; next scan after {to_ist(nxt)}"
+                    else:
+                        ms.status, ms.note = "waiting", "due - queued for the next run (time budget or rate limit)"
             await http.aclose()
             await self._admin_alert()
 
