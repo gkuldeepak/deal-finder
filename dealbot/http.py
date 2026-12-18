@@ -31,6 +31,10 @@ class MerchantUnavailable(Exception):
     """Raised when a merchant's circuit is open or it is blocking automated access."""
 
 
+class RateLimited(MerchantUnavailable):
+    """HTTP 429 persisted after honouring Retry-After: stop for this run and resume next run."""
+
+
 @dataclass
 class FetchResult:
     status: int
@@ -54,6 +58,7 @@ class MerchantStats:
     retries: int = 0
     not_modified: int = 0
     robots_denied: int = 0
+    rate_limited: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -104,6 +109,13 @@ class HttpClient:
     # ---- configuration ------------------------------------------------------------------
     def set_rate(self, merchant: str, per_second: float) -> None:
         self._limiters[merchant] = _RateLimiter(per_second)
+
+    def share_rate(self, merchants: list[str], per_second: float) -> None:
+        """One limiter for several merchant keys hosted on the same platform (e.g. all Shopify stores,
+        which Shopify rate-limits per client IP across every store)."""
+        lim = _RateLimiter(per_second)
+        for m in merchants:
+            self._limiters[m] = lim
 
     def _limiter(self, merchant: str) -> _RateLimiter:
         if merchant not in self._limiters:
@@ -212,6 +224,18 @@ class HttpClient:
                 return None
 
             code = resp.status_code
+            if code == 429:
+                # Rate limited: honour Retry-After once, then stop for this run instead of hammering the
+                # server. Not counted towards the circuit breaker (the merchant is up, we are just early).
+                if attempt == 0:
+                    attempt += 1
+                    st.retries += 1
+                    await asyncio.sleep(self._retry_after(resp) or 10.0)
+                    continue
+                st.rate_limited += 1
+                if "HTTP 429" not in st.errors:
+                    st.errors.append("HTTP 429")
+                raise RateLimited(f"{merchant}: HTTP 429 rate limited - resuming next run")
             if code in RETRY_STATUSES and attempt < self.max_retries:
                 attempt += 1
                 st.retries += 1
@@ -272,6 +296,6 @@ class HttpClient:
         if not v:
             return None
         try:
-            return min(60.0, max(0.5, float(v)))
+            return min(30.0, max(0.5, float(v)))
         except ValueError:
             return None

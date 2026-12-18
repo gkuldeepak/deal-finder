@@ -102,6 +102,9 @@ class Pipeline:
                 ms.blocked += st.blocked
                 if http.is_open(mk):
                     ms.status = "circuit open"
+                elif st.rate_limited:
+                    ms.status = "rate limited"
+                    ms.note = "HTTP 429 - resumes next run"
                 if st.errors and not ms.note:
                     ms.note = "; ".join(dict.fromkeys(st.errors))[:200]
             await http.aclose()
@@ -145,9 +148,15 @@ class Pipeline:
                 if enabled:
                     log.warning("%s cannot be enabled: %s", key, UNSUPPORTED[key]["reason"])
                 continue
-            if not enabled:
-                continue
             cls = REGISTRY.get(key)
+            if not enabled:
+                if cls is not None:
+                    ms = self.summary.m(cls.display_name)
+                    probs = cls.config_problems(mcfg)
+                    ms.status = "disabled"
+                    ms.note = ("enable in config/config.yaml" +
+                               ("; needs secrets: " + ", ".join(p.split(": ")[-1] for p in probs) if probs else ""))[:200]
+                continue
             if cls is None:
                 self.summary.errors.append(f"merchants.{key}: no adapter registered with this key")
                 continue

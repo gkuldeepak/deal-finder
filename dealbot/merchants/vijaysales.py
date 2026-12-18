@@ -60,14 +60,19 @@ class VijaySalesAdapter(MerchantAdapter):
 
         sem = asyncio.Semaphore(int(self.mcfg.get("concurrency", 3)))  # the rate limiter still caps requests/s
 
+        stop = asyncio.Event()
+
         async def one(url: str) -> None:
             async with sem:
-                if self.ctx.deadline.expired(reserve=90):
+                if stop.is_set() or self.ctx.deadline.expired(reserve=90):
                     return
                 try:
                     snap, ok = await self._fetch(url)
-                except MerchantUnavailable:
-                    raise
+                except MerchantUnavailable as e:   # rate limited / blocked: stop for this run
+                    if not stop.is_set():
+                        self.log.warning("%s", e)
+                    stop.set()
+                    return
                 except Exception as e:  # malformed page: skip, retry later
                     self.log.debug("page failed %s: %s", url, e)
                     snap, ok = None, False

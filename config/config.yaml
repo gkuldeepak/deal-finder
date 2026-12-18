@@ -119,11 +119,11 @@ merchants:
   shopify:
     enabled: true
     group: online
-    rate_limit_per_second: 1.0   # per store
+    global_rate_limit_per_second: 0.7   # shared by ALL stores: Shopify rate-limits per IP across stores
     page_size: 250
     max_pages_per_store: 8
     scan_interval_minutes: 30    # adaptive: grows while a store's catalogue is unchanged
-    store_concurrency: 4
+    store_concurrency: 2         # on HTTP 429 all stores pause and resume from the same page next run
     stores:
       - {id: boat, name: boAt, domain: boat-lifestyle.com, category: Electronics}
       - {id: noise, name: Noise, domain: gonoise.com, category: Electronics}

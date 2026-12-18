@@ -3,7 +3,9 @@
 Source: the public storefront catalogue endpoints ``/products.json`` (paged, all products with variant prices,
 compare-at prices and availability) and ``/products/<handle>.js`` for single-product revalidation. These are
 standard, unauthenticated Shopify storefront endpoints that are not disallowed by Shopify's robots.txt.
-Each configured store is an independent merchant (own rate limit and circuit breaker).
+Each configured store is an independent merchant (own circuit breaker), but all stores share one request rate
+because Shopify rate-limits per client IP across every storefront. On HTTP 429 the scan pauses all stores for
+the rest of the run and resumes from the refused page next run.
 """
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import asyncio
 import hashlib
 import sqlite3
 
-from ..http import MerchantUnavailable
+from ..http import MerchantUnavailable, RateLimited
 from ..models import ProductSnapshot
 from ..normalize import to_price, valid_gtin
 from .base import Emit, MerchantAdapter, register
@@ -29,7 +31,7 @@ class ShopifyAdapter(MerchantAdapter):
         self.page_size = min(250, int(mcfg.get("page_size", 250)))
         self.max_pages = int(mcfg.get("max_pages_per_store", 8))
         self.scan_minutes = float(mcfg.get("scan_interval_minutes", 30))
-        self.store_concurrency = int(mcfg.get("store_concurrency", 4))
+        self.store_concurrency = int(mcfg.get("store_concurrency", 2))
         self._by_key = {f"shopify:{s['id']}": s for s in self.stores}
 
     @classmethod
@@ -44,59 +46,89 @@ class ShopifyAdapter(MerchantAdapter):
     def merchant_keys(self) -> list[str]:
         return list(self._by_key)
 
+    def configure_rate_limits(self) -> None:
+        # Shopify rate-limits per client IP across ALL storefronts, so every store shares one limiter.
+        # (GitHub runners share IPs with other users, so this must be conservative.)
+        rate = float(self.mcfg.get("global_rate_limit_per_second", 0.7))
+        self.ctx.http.share_rate(self.merchant_keys(), rate)
+
     async def discover(self, emit: Emit) -> None:
         sem = asyncio.Semaphore(self.store_concurrency)
+        throttled = asyncio.Event()
+        # most overdue first, so stores cut short by throttling get the next turn
+        due = sorted(((self.ctx.db.source_get(mk).get("next_scan") or 0, mk) for mk in self._by_key))
 
-        async def one(mk: str, store: dict) -> None:
+        async def one(mk: str) -> None:
+            store = self._by_key[mk]
             async with sem:
-                if self.ctx.deadline.expired(reserve=90) or not self.source_due(mk):
+                if throttled.is_set() or self.ctx.deadline.expired(reserve=90) or not self.source_due(mk):
                     return
                 try:
                     await self._scan_store(mk, store, emit)
+                except RateLimited as e:
+                    throttled.set()   # IP-wide limit: stop starting stores this run, resume next run
+                    self.log.warning("%s - pausing all Shopify stores until the next run", e)
                 except MerchantUnavailable as e:
                     self.log.warning("%s", e)
                 except Exception as e:  # one store must never break the others
                     self.log.exception("store %s failed: %s", store["domain"], e)
                     self.ctx.http.stat(mk).errors.append(f"{type(e).__name__}: {e}")
 
-        await asyncio.gather(*(one(mk, s) for mk, s in self._by_key.items()))
+        await asyncio.gather(*(one(mk) for _, mk in due))
 
     async def _scan_store(self, mk: str, store: dict, emit: Emit) -> None:
         domain = store["domain"].strip().strip("/")
+        db = self.ctx.db
+        resume_key = f"{mk}:resume"
+        rs = db.source_get(resume_key)
+        start = int(rs.get("cursor") or 1)
         digest = hashlib.sha1()
         complete = True
         count = 0
-        for page in range(1, self.max_pages + 1):
-            if self.ctx.deadline.expired(reserve=90):
-                complete = False
-                break
-            r = await self.ctx.http.get(f"https://{domain}/products.json?limit={self.page_size}&page={page}", mk)
-            if r is None:
-                complete = page > 1
-                break
-            try:
-                products = r.json().get("products", [])
-            except ValueError:
-                self.ctx.http.stat(mk).errors.append("non-JSON products feed")
-                complete = False
-                break
-            if not products:
-                break
-            digest.update(r.text.encode())
-            for p in products:
-                for snap in self._snapshots(mk, store, domain, p):
-                    emit(snap)
-                    count += 1
-            if len(products) < self.page_size:
-                break
+        page = start
+        try:
+            for page in range(start, self.max_pages + 1):
+                if self.ctx.deadline.expired(reserve=90):
+                    complete = False
+                    break
+                r = await self.ctx.http.get(f"https://{domain}/products.json?limit={self.page_size}&page={page}", mk)
+                if r is None:
+                    complete = page > 1
+                    break
+                try:
+                    products = r.json().get("products", [])
+                except ValueError:
+                    self.ctx.http.stat(mk).errors.append("non-JSON products feed")
+                    complete = False
+                    break
+                if not products:
+                    break
+                digest.update(r.text.encode())
+                for p in products:
+                    for snap in self._snapshots(mk, store, domain, p):
+                        emit(snap)
+                        count += 1
+                if len(products) < self.page_size:
+                    break
+        except RateLimited:
+            rs["cursor"] = str(page)           # resume at the page that was refused
+            db.source_put(rs)
+            self.log.info("%s: %d variants scanned before rate limit (resume at page %d)", store["name"], count, page)
+            raise
         if complete:
+            rs["cursor"] = None
+            db.source_put(rs)
             key = f"{mk}:feed"
-            st = self.ctx.db.source_get(key)
+            st = db.source_get(key)
             h = digest.hexdigest()
-            changed = st.get("body_hash") != h
+            # a resumed scan only hashed part of the catalogue: treat as changed
+            changed = start > 1 or st.get("body_hash") != h
             st["body_hash"] = h
-            self.ctx.db.source_put(st)
+            db.source_put(st)
             self.source_done(mk, changed, float(store.get("scan_interval_minutes", self.scan_minutes)))
+        else:
+            rs["cursor"] = str(page)
+            db.source_put(rs)
         self.log.info("%s: %d variants scanned", store["name"], count)
 
     # ---- variant handling ------------------------------------------------------------------
