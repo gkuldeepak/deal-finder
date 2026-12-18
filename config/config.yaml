@@ -7,7 +7,7 @@
 app:
   dry_run: false                 # true = evaluate deals and log the messages, but send nothing
   log_level: INFO                # DEBUG | INFO | WARNING | ERROR
-  max_runtime_seconds: 780       # soft budget per execution (job hard timeout is 20 min)
+  max_runtime_seconds: 270       # soft budget per execution: fits the 5-minute schedule (job hard timeout is 20 min)
   reporting_timezone: Asia/Kolkata
 
 deals:
@@ -41,12 +41,12 @@ categories:
   # General Merchandise
 
 scan:
-  interval_minutes: 15           # keep in sync with the cron in .github/workflows/deal-finder.yml
+  interval_minutes: 5            # keep in sync with the cron in .github/workflows/deal-finder.yml
   request_timeout_seconds: 20
   max_retries: 3
   max_concurrency: 8
   default_rate_limit_per_second: 1.0
-  product_check_min_minutes: 15  # volatile products / active deals
+  product_check_min_minutes: 5   # volatile products / active deals
   product_check_max_minutes: 720 # stable products back off up to this
   source_max_interval_minutes: 240
   circuit_breaker_threshold: 5

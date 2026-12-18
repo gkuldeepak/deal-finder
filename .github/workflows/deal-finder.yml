@@ -2,9 +2,9 @@ name: Deal Finder
 
 on:
   schedule:
-    # Every 15 minutes (GitHub may delay scheduled runs under load). Keep scan.interval_minutes in
-    # config/config.yaml in sync. Private repositories: use "*/30 * * * *" or slower (see README).
-    - cron: "*/15 * * * *"
+    # Every 5 minutes, GitHub's minimum (GitHub may delay scheduled runs under load). Keep scan.interval_minutes in
+    # config/config.yaml in sync. Private repositories: use "0 * * * *" (hourly) - see README.
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:

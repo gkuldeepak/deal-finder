@@ -1,6 +1,6 @@
 # Deal Finder: automated Indian shopping deals to Telegram
 
-Deal Finder scans Indian online stores every 15 minutes and keeps a price history for every product it sees. It posts genuine deals to two Telegram groups or channels:
+Deal Finder scans Indian online stores every 5 minutes and keeps a price history for every product it sees. It posts genuine deals to two Telegram groups or channels:
 
 | Telegram group | What goes there |
 |---|---|
@@ -52,7 +52,7 @@ Each message contains only:
 ## Architecture
 
 ```
-GitHub Actions (cron every 15 min, concurrency-locked)
+GitHub Actions (cron every 5 min, concurrency-locked)
  │
  ├─ restore state  ── git branch "state" ──► deals.db.gz (SQLite, compressed)
  │
@@ -223,7 +223,7 @@ To enable Amazon or Flipkart, also set `enabled: true` under `merchants.amazon` 
 
 1. Open the **Actions** tab. If asked, click **I understand my workflows, go ahead and enable them**.
 2. Click **Deal Finder → Run workflow**, tick **Dry run**, then **Run workflow**. After 2–3 minutes, open the run: the job summary shows products scanned per merchant.
-3. Run it again **without** dry run. From now on it runs automatically every 15 minutes.
+3. Run it again **without** dry run. From now on it runs automatically every 5 minutes.
 
 **Expect a quiet first week.** On day one the bot has no history, so it cannot yet verify discounts (that needs 48 hours of observations). It cannot report "lowest since tracking" until 7 days have passed. Deals start appearing after about 2 days and increase as the history grows. This is deliberate: it prevents fake "90% off" posts.
 
@@ -249,13 +249,13 @@ Croma prices are PIN-code specific too: set `merchants.croma.pincode`.
 
 ## Scheduling configuration
 
-* The cron is in `.github/workflows/deal-finder.yml` (`*/15 * * * *` = every 15 minutes). GitHub's minimum is 5 minutes, and scheduled runs can start late when GitHub is busy.
+* The cron is in `.github/workflows/deal-finder.yml` (`*/5 * * * *` = every 5 minutes, GitHub's minimum). Scheduled runs often start late when GitHub is busy, so real gaps are typically 5–15 minutes. Each store's full catalogue is still re-read at most every 30 minutes (`scan_interval_minutes`) to stay polite; the 5-minute runs pick up whichever stores, pages and products are due.
 * Keep `scan.interval_minutes` in `config.yaml` equal to the cron interval. The budget guard uses it.
 * **Adaptive scanning** inside each run:
   * Stores whose catalogue is unchanged are re-scanned less often (`scan_interval_minutes` grows up to `source_max_interval_minutes`).
   * Products with price changes or active deals are re-checked at `product_check_min_minutes`. Stable products back off up to `product_check_max_minutes`.
   * Unchanged products skip re-evaluation and get a full re-check every 6 hours.
-* Each run has a soft time budget (`app.max_runtime_seconds`, default 13 min) and a hard job timeout of 20 min. Unfinished work continues next run.
+* Each run has a soft time budget (`app.max_runtime_seconds`, default 4.5 min so runs fit the 5-minute schedule) and a hard job timeout of 20 min. Unfinished work continues next run.
 * Overlapping runs are prevented with a GitHub Actions `concurrency` group.
 * Logs use UTC timestamps. Run summaries show Asia/Kolkata time.
 
@@ -274,10 +274,10 @@ To **reset** all history, delete the `state` branch on GitHub.
 
 | Repository | GitHub-hosted runner minutes | Recommended schedule |
 |---|---|---|
-| **Public** (recommended) | standard runners are **free and unlimited** | every 15 min (`*/15 * * * *`) |
+| **Public** (recommended) | standard runners are **free and unlimited** | every 5 min (`*/5 * * * *`) |
 | Private (GitHub Free) | 2,000 min / month; every job is rounded **up** to whole minutes | **hourly** (`0 * * * *`) |
 
-The maths for private repositories: a run takes about 1–3 minutes including setup. At every 15 minutes that is about 2,976 runs, or 3,000–9,000 minutes a month, which is far above 2,000. Even every 30 minutes (about 1,488 runs, roughly 3,000 minutes) is too much. Hourly (about 744 runs, roughly 1,500 minutes) fits.
+The maths for private repositories: a run takes about 1–3 minutes including setup. At every 5 minutes that is about 8,900 runs (every 15 minutes, about 2,976), i.e. well over 9,000 minutes a month, which is far above 2,000. Even every 30 minutes (about 1,488 runs, roughly 3,000 minutes) is too much. Hourly (about 744 runs, roughly 1,500 minutes) fits.
 
 Built-in guards (set `budget.repository_visibility: private`):
 
