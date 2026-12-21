@@ -1,6 +1,6 @@
 # Deal Finder: automated Indian shopping deals to Telegram
 
-Deal Finder scans Indian online stores every 5 minutes and keeps a price history for every product it sees. It posts genuine deals to two Telegram groups or channels:
+Deal Finder scans Indian online stores in a cycle every 2 minutes and keeps a price history for every product it sees. It posts genuine deals to two Telegram groups or channels:
 
 | Telegram group | What goes there |
 |---|---|
@@ -13,6 +13,9 @@ A product is posted when **either** condition holds:
 
 * **A: 50%+ verified discount.** The effective price is at least 50% below a reference price the bot has *verified* itself. The merchant's MRP is never taken on trust: a product that always sells at ₹999 with a "₹4,990 MRP" is not a deal.
 * **B: lowest price since tracking began.** The product hits a new low after at least 7 days of tracking. A product's first sighting never counts.
+* **Lower tier (optional, on by default): 30–49% verified discount.** Same verification as A, posted to the same group but ranked below A and B when the per-run cap applies. Set `deals.lower_tier_min_discount_percent: 0` to turn it off.
+
+It also reads ~15 popular public **deal channels as leads** (see [Deal-channel leads](#deal-channel-leads)). A lead only tells the bot which product to check right now; the product is re-fetched from the merchant's own source and must pass the same verification. Nothing is copied from those channels.
 
 Each product is posted at most **once per 3 hours**, measured from the last *successfully delivered* message. This holds even if the price drops again or a new coupon appears.
 
@@ -39,20 +42,22 @@ Each message contains only:
 6. [Set-up guide (step by step, no coding needed)](#set-up-guide)
 7. [Location configuration](#location-configuration)
 8. [Scheduling configuration](#scheduling-configuration)
-9. [Database persistence](#database-persistence)
-10. [Free-tier usage and limits](#free-tier-usage-and-limits)
-11. [Manual execution](#manual-execution)
-12. [Local installation](#local-installation)
-13. [Adding a new merchant](#adding-a-new-merchant)
-14. [Configuration reference](#configuration-reference)
-15. [Troubleshooting](#troubleshooting)
+9. [Deal-channel leads](#deal-channel-leads)
+10. [Database persistence](#database-persistence)
+11. [Free-tier usage and limits](#free-tier-usage-and-limits)
+12. [Manual execution](#manual-execution)
+13. [Local installation](#local-installation)
+14. [Adding a new merchant](#adding-a-new-merchant)
+15. [Configuration reference](#configuration-reference)
+16. [Troubleshooting](#troubleshooting)
 
 ---
 
 ## Architecture
 
 ```
-GitHub Actions (cron every 5 min, concurrency-locked)
+GitHub Actions (cron every 30 min starts an always-on job, concurrency-locked)
+ │  scripts/run_loop.sh: one cycle every 2 min for ~5h45m (public repos; private repos: 1 cycle per trigger)
  │
  ├─ restore state  ── git branch "state" ──► deals.db.gz (SQLite, compressed)
  │
@@ -60,17 +65,18 @@ GitHub Actions (cron every 5 min, concurrency-locked)
  │    ├─ budget check (free-tier guard)                       scheduling.py
  │    ├─ merchant adapters (concurrent, isolated failures)    merchants/*.py
  │    │     discover() → ProductSnapshot per product/variant/location
+ │    ├─ deal-channel leads → re-fetched via the adapters      leads.py
  │    ├─ normalisation: category, canonical id, clean URL     categories.py, normalize.py
  │    ├─ offers: validity, min order, caps, exclusivity       offers.py
  │    ├─ history stats (7/30/90/180/365-day lows, avg …)      history.py
  │    ├─ genuine-discount verification (reference price)      verify.py
- │    ├─ qualification (A: ≥50 %, B: tracked low)             qualify.py
+ │    ├─ qualification (A: ≥50 %, B: tracked low, lower 30 %) qualify.py
  │    ├─ dedupe: best merchant per product + 3 h cooldown     dedupe.py
  │    ├─ revalidation (fresh price + stock right before send) pipeline.py
  │    ├─ Telegram (rate limited, retry_after aware)           telegram.py
  │    └─ price history, notification log, run summary         db.py, summary.py
  │
- └─ save state (always, even after failures) ── force-push single orphan commit
+ └─ save state (every 10 min, after any notification, and always at the end) ── single orphan commit
 ```
 
 HTTP access goes through one polite client (`http.py`). It provides connection pooling, a global concurrency limit and per-merchant rate limits. Retries use exponential backoff and honour `Retry-After`. It also handles conditional requests, robots.txt checks and **per-merchant circuit breakers** that persist across runs. Access-control responses (401/403, CAPTCHA, bot challenges) are **never** retried or worked around. They count as failures and eventually switch that merchant off for a cool-down period.
@@ -79,14 +85,15 @@ HTTP access goes through one polite client (`http.py`). It provides connection p
 dealbot/
   __main__.py        CLI: run | validate | chat-ids | stats
   config.py          typed, validated YAML config + env overrides
-  pipeline.py        orchestration of one execution
+  pipeline.py        orchestration of one execution (cycle)
+  leads.py           public deal-channel previews as leads (verified via the adapters)
   merchants/         one module per merchant + registry + unsupported list
   db.py state.py     SQLite schema/queries, compressed persistence with backup
   http.py            rate limiting, retries, robots.txt, circuit breakers
   offers.py verify.py qualify.py history.py dedupe.py categories.py normalize.py
   telegram.py summary.py scheduling.py logging_setup.py timeutil.py
 config/config.yaml   all settings
-scripts/             state branch restore/save
+scripts/             state branch restore/save, always-on loop (run_loop.sh)
 .github/workflows/deal-finder.yml
 ```
 
@@ -111,7 +118,7 @@ Every working merchant below was checked with live requests in December 2026 usi
 
 | Merchant | Group | Status | Source used | Notes |
 |---|---|---|---|---|
-| **37 Shopify D2C brand stores**: boAt, Noise, Boult, Fire-Boltt, pTron, Ambrane, Portronics, Zebronics, SUGAR, Mamaearth, Plum, mCaffeine, Minimalist, Pilgrim, The Derma Co, Beardo, Bombay Shaving Co, Bella Vita, Snitch, Libas, Rare Rabbit, XYXX, Mokobara, Campus, Neeman's, The Sleep Company, Wonderchef, Milton, AGARO, Farmley, True Elements, Yogabar, Open Secret, Slurrp Farm, Sleepy Owl, Blue Tokai, Rage Coffee | 1 | ✅ enabled | Shopify storefront `/products.json` + `/products/<handle>.js` | public storefront catalogue endpoints, allowed by robots.txt; ~36,000 products. Add any other Shopify store with 1 line of config |
+| **94 Shopify D2C brand stores**, e.g. boAt, Noise, Boult, Fire-Boltt, pTron, Ambrane, Portronics, Zebronics, SUGAR, Mamaearth, Plum, mCaffeine, Minimalist, Pilgrim, The Derma Co, Beardo, Bombay Shaving Co, Bella Vita, Snitch, Libas, Rare Rabbit, XYXX, Mokobara, Campus, Neeman's, The Sleep Company, Wonderchef, Milton, AGARO, Farmley, True Elements, Yogabar, Open Secret, Slurrp Farm, Sleepy Owl, Blue Tokai, Rage Coffee, Dot & Key, Foxtale, Atomberg, Duroflex, Happilo, Nicobar, Hidesign, Red Tape … (full list in `config/config.yaml`) | 1 | ✅ enabled | Shopify storefront `/products.json` + `/products/<handle>.js` | public storefront catalogue endpoints, allowed by robots.txt; the original 37 stores carry ~36,000 products. Add any other Shopify store with 1 line of config |
 | **Croma** | 1 | ✅ enabled | Croma's public catalogue listing service (used by its own category pages) + product page JSON-LD | prices are PIN-code specific (configurable) |
 | **Vijay Sales** | 1 | ✅ enabled | public product sitemap (~5,200 products) + deal pages + product page JSON-LD | crawled incrementally (40 pages per run by default) |
 | **Amazon India** | 1 | ⚙️ needs credentials | official **Creators API** (successor of PA-API 5, which now returns 403) | needs an Amazon Associates account with **10 qualifying sales in 30 days** |
@@ -156,7 +163,7 @@ Also note:
    * otherwise the **median price at other merchants** for the same product (matched by GTIN/ASIN/model);
    * otherwise **no Condition-A claim** (unless you opt in to `trust_listed_price_without_history`). An MRP raised during the window, or one far above the market, is flagged as inflated and ignored.
 3. **Verified discount** = (reference − effective) / reference. The advertised discount is stored too, for comparison.
-4. **Qualification**: A when the verified discount ≥ `min_discount_percent`; B when the effective price beats the previous in-stock low by ≥ `min_drop_percent` after `min_tracking_days`.
+4. **Qualification**: A when the verified discount ≥ `min_discount_percent`; the lower tier when it is ≥ `lower_tier_min_discount_percent` (and neither A nor B applies); B when the effective price beats the previous in-stock low by ≥ `min_drop_percent` after `min_tracking_days`.
 5. **Dedupe**: one candidate per canonical product (GTIN > ASIN > brand+model+variant > normalised name+variant attributes). Different storage sizes, pack sizes and quantities are separate products. Clothing/shoe *sizes* are folded together because they are not materially different. When several merchants have the same product, the best verified price wins. The 3-hour cooldown is keyed by canonical product **and** merchant product, per group (and per location for quick-commerce).
 6. **Revalidation**: price, stock and offers are fetched again just before sending. If the product is now out of stock, more expensive or no longer qualifying, it is not sent.
 
@@ -223,7 +230,7 @@ To enable Amazon or Flipkart, also set `enabled: true` under `merchants.amazon` 
 
 1. Open the **Actions** tab. If asked, click **I understand my workflows, go ahead and enable them**.
 2. Click **Deal Finder → Run workflow**, tick **Dry run**, then **Run workflow**. After 2–3 minutes, open the run: the job summary shows products scanned per merchant.
-3. Run it again **without** dry run. From now on it runs automatically every 5 minutes.
+3. Run it again **without** dry run. From then on the schedule starts the always-on job automatically (a cycle every 2 minutes in a public repository).
 
 **Expect a quiet first week.** On day one the bot has no history, so it cannot yet verify discounts (that needs 48 hours of observations). It cannot report "lowest since tracking" until 7 days have passed. Deals start appearing after about 2 days and increase as the history grows. This is deliberate: it prevents fake "90% off" posts.
 
@@ -249,15 +256,36 @@ Croma prices are PIN-code specific too: set `merchants.croma.pincode`.
 
 ## Scheduling configuration
 
-* The cron is in `.github/workflows/deal-finder.yml` (`*/5 * * * *` = every 5 minutes, GitHub's minimum). Scheduled runs often start late when GitHub is busy, so real gaps are typically 5–15 minutes. Each store's full catalogue is still re-read at most every 30 minutes (`scan_interval_minutes`) to stay polite; the 5-minute runs pick up whichever stores, pages and products are due.
-* Keep `scan.interval_minutes` in `config.yaml` equal to the cron interval. The budget guard uses it.
-* **Adaptive scanning** inside each run:
+GitHub cannot schedule workflows more often than every 5 minutes, so the 2-minute cadence comes from an **always-on job**:
+
+* The cron (`*/30 * * * *` in `.github/workflows/deal-finder.yml`) starts a job that runs `scripts/run_loop.sh`. The loop runs one cycle (`python -m dealbot run`) every `CYCLE_SECONDS` (120), or straight after a cycle that took longer, for ~5 h 45 min. GitHub stops jobs at 6 hours.
+* While a loop runs, the newest scheduled trigger waits in the concurrency queue and starts the moment the loop ends, so there is no gap. Older queued triggers show as **cancelled** in the Actions tab; that is expected.
+* The state is pushed every 10 minutes, right after any cycle that sent a notification, and at the end (also when the job is cancelled).
+* The loop only runs in **public** repositories (free runners). The workflow detects the visibility itself; in a private repository each trigger runs a single cycle and the minute budget applies (see [Free-tier usage](#free-tier-usage-and-limits)).
+* Manual runs (**Run workflow**), dry runs and merchant-filtered runs do a single cycle. A manual run waits until the running loop ends; cancel the running loop in the Actions tab to start it sooner.
+* Faster cycles do not mean hammering the stores. Each store's full catalogue is still re-read at most every 30 minutes (`scan_interval_minutes`). Cycles pick up whichever stores, pages, products and channel posts are due.
+* **Adaptive scanning** inside each cycle:
   * Stores whose catalogue is unchanged are re-scanned less often (`scan_interval_minutes` grows up to `source_max_interval_minutes`).
   * Products with price changes or active deals are re-checked at `product_check_min_minutes`. Stable products back off up to `product_check_max_minutes`.
   * Unchanged products skip re-evaluation and get a full re-check every 6 hours.
-* Each run has a soft time budget (`app.max_runtime_seconds`, default 4.5 min so runs fit the 5-minute schedule) and a hard job timeout of 20 min. Unfinished work continues next run.
-* Overlapping runs are prevented with a GitHub Actions `concurrency` group.
+* **Shopify rate limits**: Shopify limits requests per client IP across *all* its stores, and GitHub runner IPs are shared. All stores therefore share one request rate (`global_rate_limit_per_second`). A store that answers HTTP 429 backs off (5, 10, 20 … minutes, max 4 h) and later resumes at the refused page. When two or more stores are limited in the same cycle, all Shopify scanning pauses until the next cycle.
+* Each cycle has a soft time budget (`app.max_runtime_seconds`, 4.5 min). Unfinished work continues in the next cycle.
 * Logs use UTC timestamps. Run summaries show Asia/Kolkata time.
+
+## Deal-channel leads
+
+Many Indian deal channels repost each other's finds. The bot uses ~15 of the most active public ones (`leads.channels`) as **leads**:
+
+1. It reads each channel's public web preview, `https://t.me/s/<channel>`. No Telegram account or login is needed, and t.me does not restrict this in robots.txt. Quiet channels are checked less often.
+2. It takes the links from posts it hasn't seen yet. The first time it sees a channel, it only records the position, so old posts are never leads.
+3. It resolves shorteners and affiliate redirects (`amzn.to`, `fkrt.cc`, `bitli.in`, …). Many of them carry the destination in the URL. Resolution stops as soon as a retailer domain is reached, and **retailer pages are never fetched by the resolver**.
+4. If the merchant has an active adapter, the product is fetched from **that adapter's own permitted source** (Shopify storefront JSON, Croma or Vijay Sales product pages, Amazon or Flipkart APIs). It then goes through the normal verification, cooldown and revalidation.
+
+The channel's text, prices, claimed discounts and affiliate tags are never used or reposted. A lead only means "check this product now".
+
+**Today, most leads point to Amazon, Flipkart, Myntra and AJIO.** In a sample of 120 lead links, 31 were Amazon, 25 Flipkart, 44 Myntra and 13 AJIO. None of these can be verified yet, so the run summary's **Deal channel leads** row counts them as `unverifiable`. Adding the Amazon or Flipkart API keys makes about half of all leads verifiable at once. Myntra and AJIO block automated access, so their leads are always dropped.
+
+To change the channels, edit `leads.channels`. Use only public channels whose preview page opens in a browser. Set `leads.enabled: false` to turn the feature off.
 
 ## Database persistence
 
@@ -265,7 +293,8 @@ Croma prices are PIN-code specific too: set `merchants.croma.pincode`.
 * After every run, even a failed or cancelled one, the database is snapshotted with SQLite's backup API, integrity-checked and gzip-compressed. It is pushed to the **`state` branch** as a single orphan commit, so the repository does not grow with every run. The previous version is kept as `deals.db.gz.bak`, and a corrupted file is recovered from it automatically.
 * The restore step **fails the run** instead of starting empty if GitHub cannot be reached, so history is never overwritten by an empty database.
 * GitHub Actions *cache* is **not** used for state, because caches can be evicted.
-* Expected size: about 6 MB compressed for about 36,000 products. Raw price changes older than `raw_history_days` (120) are aggregated into daily rows. Products not seen for 400 days are removed. You'll get a warning above 80 MB (GitHub's file limit is 100 MB).
+* While the always-on loop runs, cycles share the local database and the state branch is updated every 10 minutes (immediately after any notification), so a cancelled or crashed job loses at most a few minutes of price observations, never a sent-notification record.
+* Expected size: about 6 MB compressed per ~36,000 products. Raw price changes older than `raw_history_days` (120) are aggregated into daily rows. Products not seen for 400 days are removed. You'll get a warning above 80 MB (GitHub's file limit is 100 MB).
 * `state/runs.jsonl` keeps the last 500 run summaries. Full logs are uploaded as a workflow artifact (kept 3 days).
 
 To **reset** all history, delete the `state` branch on GitHub.
@@ -274,16 +303,16 @@ To **reset** all history, delete the `state` branch on GitHub.
 
 | Repository | GitHub-hosted runner minutes | Recommended schedule |
 |---|---|---|
-| **Public** (recommended) | standard runners are **free and unlimited** | every 5 min (`*/5 * * * *`) |
-| Private (GitHub Free) | 2,000 min / month; every job is rounded **up** to whole minutes | **hourly** (`0 * * * *`) |
+| **Public** (recommended) | standard runners are **free and unlimited** | always-on loop, a cycle every 2 min (automatic) |
+| Private (GitHub Free) | 2,000 min / month; every job is rounded **up** to whole minutes | one cycle per trigger: change the cron to **hourly** (`0 * * * *`) |
 
 The maths for private repositories: a run takes about 1–3 minutes including setup. At every 5 minutes that is about 8,900 runs (every 15 minutes, about 2,976), i.e. well over 9,000 minutes a month, which is far above 2,000. Even every 30 minutes (about 1,488 runs, roughly 3,000 minutes) is too much. Hourly (about 744 runs, roughly 1,500 minutes) fits.
 
-Built-in guards (set `budget.repository_visibility: private`):
+Built-in guards (the workflow detects private repositories automatically):
 
 * The bot records the billed minutes of every run. When the projected monthly usage would exceed `monthly_minutes_limit` minus `safety_margin_percent`, it **automatically stretches the interval**: some runs exit immediately. At the hard limit it **stops scanning** until next month.
 * Nothing billable is ever enabled automatically. If you have never set a spending limit or payment method, GitHub simply stops running Actions at the quota; it does not charge you.
-* Other limits: scheduled workflows in public repositories are disabled after 60 days without repository activity, so the workflow refreshes itself once a day ("Keep schedule alive" step). Artifacts are small and kept 3 days. Telegram allows about 20 messages per minute per group; the bot sends at most 15 per run, spaced 3.5 s apart, and honours `retry_after`.
+* Other limits: scheduled workflows in public repositories are disabled after 60 days without repository activity, so every scheduled job re-enables the workflow first, which resets that timer. Artifacts are small and kept 3 days. Telegram allows about 20 messages per minute per group; the bot sends at most 15 per cycle, spaced 3.5 s apart, and honours `retry_after`.
 
 ## Manual execution
 
@@ -348,16 +377,18 @@ Everything lives in `config/config.yaml`, and each key is commented there. The m
 | Key | Default | Meaning |
 |---|---|---|
 | `deals.min_discount_percent` | 50 | Condition A threshold (verified) |
+| `deals.lower_tier_min_discount_percent` | 30 | lower tier (verified, same group); 0 = off |
 | `deals.cooldown_minutes` | 180 | no repeat notification within this window |
 | `deals.max_notifications_per_run` | 15 | cap per execution |
 | `deals.include_conditional_offers` | true | allow bank/membership prices (labelled) |
 | `deals.historical_low.*` | 7 days / 4 obs / 1 % | Condition B rules |
 | `deals.verification.*` | 30-day window, 48 h min history | reference price rules |
 | `categories.enabled` / `disabled` | all | category filter |
-| `scan.interval_minutes` | 15 | must match the cron |
+| `scan.interval_minutes` | 2 | cycle cadence (budget guard for private repos) |
 | `scan.request_timeout_seconds`, `max_retries`, `max_concurrency` | 20 / 3 / 8 | HTTP behaviour |
 | `merchants.<key>.rate_limit_per_second` | 1.0 | per-merchant politeness |
-| `budget.repository_visibility` | public | `private` turns on the minute budget |
+| `budget.repository_visibility` | public | overridden by the visibility the workflow detects |
+| `leads.enabled`, `leads.channels` | true, 15 channels | deal-channel leads |
 | `app.dry_run` | false | log instead of send (env `DEALBOT_DRY_RUN=true` overrides) |
 | `app.log_level` | INFO | env `DEALBOT_LOG_LEVEL` overrides |
 
@@ -377,5 +408,7 @@ Invalid configuration (unknown keys, wrong types, impossible values) is rejected
 | `Could not query the remote repository` in *Restore* | Temporary GitHub problem; the next run retries. History is safe. |
 | Workflow stopped running | Actions tab → Deal Finder → **Enable workflow**. In private repos, check the monthly minutes in Settings → Billing. |
 | `State DB is larger than 80 MB` warning | Lower `storage.raw_history_days`, reduce `max_pages_per_store`, or remove very large stores. |
-| Too many / too few deals | Tune `min_discount_percent`, `categories`, `historical_low.min_drop_percent`, `max_notifications_per_run`. |
+| Many cancelled runs in the Actions tab | Expected: queued triggers replaced by newer ones while the always-on loop runs. |
+| `Deal channel leads` shows only `unverifiable` | Expected until Amazon or Flipkart API keys are added (see [Deal-channel leads](#deal-channel-leads)). |
+| Too many / too few deals | Tune `min_discount_percent`, `lower_tier_min_discount_percent`, `categories`, `historical_low.min_drop_percent`, `max_notifications_per_run`. |
 | Want to inspect the data | Download `deals.db.gz` from the `state` branch, unzip, open with any SQLite browser, or run `python -m dealbot stats`. |

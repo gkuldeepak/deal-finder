@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+from urllib.parse import parse_qs, urlsplit
 
 from ..http import MerchantUnavailable
 from ..models import ProductSnapshot
@@ -111,6 +113,16 @@ class FlipkartAdapter(MerchantAdapter):
                 emit(snap)
             else:
                 self.ctx.db.mark_unavailable(row["id"], self.ctx.now)
+
+    def lead_hosts(self) -> set[str]:
+        return {"flipkart.com", "dl.flipkart.com"}
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        pid = (parse_qs(urlsplit(url).query).get("pid") or [""])[0]
+        if not re.fullmatch(r"[A-Z0-9]{8,20}", pid):
+            return []
+        snap = await self.refresh({"merchant_product_id": pid})
+        return [snap] if snap else []
 
     async def refresh(self, row: sqlite3.Row) -> ProductSnapshot | None:
         data = await self._get(f"{API}/1.0/product.json?id={row['merchant_product_id']}")

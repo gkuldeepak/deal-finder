@@ -10,8 +10,10 @@ Docs: https://affiliate-program.amazon.com/creatorsapi/docs/en-us/introduction
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 from ..http import MerchantUnavailable
 from ..models import ProductSnapshot
@@ -125,6 +127,16 @@ class AmazonAdapter(MerchantAdapter):
             for r in batch:
                 if r["merchant_product_id"] not in found and data is not None:
                     self.ctx.db.mark_unavailable(r["id"], self.ctx.now)
+
+    def lead_hosts(self) -> set[str]:
+        return {"amazon.in"}
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        m = re.search(r"/(?:dp|gp/product|gp/aw/d|d)/([A-Z0-9]{10})(?:[/?]|$)", urlsplit(url).path + "/")
+        if not m:
+            return []
+        snap = await self.refresh({"merchant_product_id": m.group(1)})
+        return [snap] if snap else []
 
     async def refresh(self, row: sqlite3.Row) -> ProductSnapshot | None:
         data = await self._call("getItems", {"itemIds": [row["merchant_product_id"]], "itemIdType": "ASIN"})

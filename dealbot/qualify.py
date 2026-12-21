@@ -1,9 +1,10 @@
-"""Deal qualification (Condition A: verified discount >= threshold; Condition B: new tracked low)."""
+"""Deal qualification (Condition A: verified discount >= threshold; Condition B: new tracked low; optional
+lower tier: verified discount >= deals.lower_tier_min_discount_percent)."""
 from __future__ import annotations
 
 from .config import DealsCfg
 from .history import PriceStats
-from .models import DEAL_DISCOUNT, DEAL_TRACKED_LOW, Deal, PriceBreakdown, ProductSnapshot
+from .models import DEAL_DISCOUNT, DEAL_DISCOUNT_LOWER, DEAL_TRACKED_LOW, Deal, PriceBreakdown, ProductSnapshot
 from .verify import Reference, discount_pct
 
 REJECT_OOS = "out_of_stock"      # would qualify, but not in stock
@@ -33,7 +34,9 @@ def _evaluate(snap, pb, stats, ref, cfg, product_id, canonical_key, category) ->
                 advertised_discount=snap.advertised_discount, reference_price=ref.price, reference_kind=ref.kind,
                 previous_low=stats.lowest, tracking_days=stats.tracking_days)
 
-    # ---- Condition A -----------------------------------------------------------------
+    # ---- Condition A (and the optional lower tier, used only if neither A nor B qualifies) ----
+    lower: Deal | None = None
+    lower_min = cfg.lower_tier_min_discount_percent or 0
     if ref.price:
         options = [] if whole_price_conditional else [(pb.effective_price, False, "")]
         if cfg.include_conditional_offers and pb.conditional_price is not None:
@@ -49,6 +52,10 @@ def _evaluate(snap, pb, stats, ref, cfg, product_id, canonical_key, category) ->
                          verified_discount=vd, **base)
                 d.score = vd + (0 if cond else 5)
                 return d
+            if lower is None and lower_min and vd >= lower_min:
+                lower = Deal(deal_type=DEAL_DISCOUNT_LOWER, price=price, conditional=cond, qualifier=qual,
+                             verified_discount=vd, **base)
+                lower.score = vd - 20 + (0 if cond else 5)   # always ranks below the main tiers
 
     # ---- Condition B (prices available to everyone only) -------------------------------
     h = cfg.historical_low
@@ -62,4 +69,4 @@ def _evaluate(snap, pb, stats, ref, cfg, product_id, canonical_key, category) ->
                      verified_discount=vd, **base)
             d.score = 20 + drop + (vd or 0) / 2
             return d
-    return None
+    return lower

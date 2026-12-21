@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS discovery(
   first_seen INTEGER, last_fetched INTEGER, next_fetch INTEGER NOT NULL DEFAULT 0, failures INTEGER DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_discovery_due ON discovery(merchant_key, next_fetch);
+CREATE TABLE IF NOT EXISTS leads(
+  url_hash TEXT PRIMARY KEY, channel TEXT, post_id INTEGER, seen_at INTEGER NOT NULL,
+  final_url TEXT, merchant TEXT, status TEXT
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY, started_at INTEGER, finished_at INTEGER, duration_s REAL, billed_minutes INTEGER,
   mode TEXT, summary TEXT
@@ -343,6 +347,14 @@ class Database:
         return self.conn.execute("SELECT COUNT(*) FROM discovery WHERE merchant_key=?", (merchant_key,)).fetchone()[0]
 
     # ---- runs / budget ------------------------------------------------------------------
+    def lead_seen(self, url_hash: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM leads WHERE url_hash=?", (url_hash,)).fetchone() is not None
+
+    def add_lead(self, url_hash: str, channel: str, post_id: int, now: int, final_url: str | None,
+                 merchant: str | None, status: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO leads(url_hash, channel, post_id, seen_at, final_url, merchant, status) "
+                          "VALUES(?,?,?,?,?,?,?)", (url_hash, channel, post_id, now, final_url, merchant, status))
+
     def add_run(self, started: int, finished: int, duration: float, billed: int, mode: str, summary: dict) -> None:
         self.conn.execute("INSERT INTO runs(started_at, finished_at, duration_s, billed_minutes, mode, summary) "
                           "VALUES(?,?,?,?,?,?)", (started, finished, duration, billed, mode,
@@ -393,6 +405,7 @@ class Database:
             self.conn.execute("DELETE FROM offers WHERE (expires_at IS NOT NULL AND expires_at<?) OR last_seen<?",
                               (now, now - 7 * DAY))
             self.conn.execute("DELETE FROM notifications WHERE notified_at<?", (now - keep_notif_days * DAY,))
+            self.conn.execute("DELETE FROM leads WHERE seen_at<?", (now - 14 * DAY,))
             self.conn.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY id DESC LIMIT ?)",
                               (keep_runs,))
             self.commit()

@@ -17,6 +17,7 @@ from .db import Database
 from .dedupe import canonical_key, collapse_best, in_cooldown
 from .history import compute_stats
 from .http import HttpClient, MerchantUnavailable
+from .leads import MK_PREVIEW, MK_RESOLVE, SUMMARY_NAME as LEADS_NAME, LeadReader
 from .merchants import REGISTRY, UNSUPPORTED, AdapterContext, MerchantAdapter
 from .models import Deal, ProductSnapshot
 from .normalize import canonical_id, clean_url
@@ -86,7 +87,7 @@ class Pipeline:
         try:
             self._build_adapters(http)
             self.db.begin()
-            await asyncio.gather(*(self._discover(a) for a in self.adapters))
+            await asyncio.gather(*(self._discover(a) for a in self.adapters), self._leads(http))
             self.db.commit()
             self.db.begin()
             await asyncio.gather(*(self._refresh_due(a) for a in self.adapters if not a.refresh_via_discovery))
@@ -191,6 +192,8 @@ class Pipeline:
         log.info("active adapters: %s", ", ".join(a.key for a in self.adapters) or "none")
 
     def _mname(self, mk: str) -> str:
+        if mk in (MK_PREVIEW, MK_RESOLVE):
+            return LEADS_NAME
         a = self.by_mk.get(mk)
         if a is None:
             return mk
@@ -216,6 +219,19 @@ class Pipeline:
         finally:
             self.db.commit()
             self.db.begin()
+
+    async def _leads(self, http: HttpClient) -> None:
+        lc = self.cfg.leads
+        if not lc.enabled or (self.only and "leads" not in self.only):
+            return
+        try:
+            reader = LeadReader(lc, http, self.db, self.now, self.deadline, self.adapters, self._emit, self.summary)
+            await asyncio.wait_for(reader.run(), timeout=max(1, self.deadline.remaining() - 60))
+        except asyncio.TimeoutError:
+            log.warning("leads: stopped at the execution time budget")
+        except Exception as e:
+            log.exception("lead reader failed")
+            self.summary.errors.append(f"leads: {type(e).__name__}: {e}")
 
     async def _refresh_due(self, a: MerchantAdapter) -> None:
         limit = int(a.mcfg.get("refresh_per_run", 50))
@@ -253,7 +269,7 @@ class Pipeline:
             sm.category_filtered += 1
             return Evaluation(None, "category_disabled", cfg.scan.product_check_max_minutes * 60)
         cfg_offers = config_offers_for(snap, category, self.cfg_offers)
-        if record and not snap.offers and not cfg_offers:
+        if record and not snap.offers and not cfg_offers and not snap.extra.get("lead"):
             fast = self._fast_path(snap, now)
             if fast is not None:
                 return fast

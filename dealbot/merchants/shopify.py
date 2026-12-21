@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import sqlite3
+from urllib.parse import urlsplit
 
 from ..http import MerchantUnavailable, RateLimited
 from ..models import ProductSnapshot
 from ..normalize import to_price, valid_gtin
 from .base import Emit, MerchantAdapter, register
+
+_PRODUCT_PATH = re.compile(r"/products/([A-Za-z0-9%._~-]+)")
 
 
 @register
@@ -55,6 +59,7 @@ class ShopifyAdapter(MerchantAdapter):
     async def discover(self, emit: Emit) -> None:
         sem = asyncio.Semaphore(self.store_concurrency)
         throttled = asyncio.Event()
+        limited: set[str] = set()
         # most overdue first, so stores cut short by throttling get the next turn
         due = sorted(((self.ctx.db.source_get(mk).get("next_scan") or 0, mk) for mk in self._by_key))
 
@@ -66,8 +71,15 @@ class ShopifyAdapter(MerchantAdapter):
                 try:
                     await self._scan_store(mk, store, emit)
                 except RateLimited as e:
-                    throttled.set()   # IP-wide limit: stop starting stores this run, resume next run
-                    self.log.warning("%s - pausing all Shopify stores until the next run", e)
+                    # One store answering 429 may be that store's own bot protection: back off that store only.
+                    # Two or more in one run means Shopify's IP-wide limit: stop starting stores until next run.
+                    limited.add(mk)
+                    self._backoff(mk)
+                    if len(limited) >= 2:
+                        throttled.set()
+                        self.log.warning("%s - several stores rate limited: pausing Shopify until the next run", e)
+                    else:
+                        self.log.warning("%s - backing off this store", e)
                 except MerchantUnavailable as e:
                     self.log.warning("%s", e)
                 except Exception as e:  # one store must never break the others
@@ -75,6 +87,17 @@ class ShopifyAdapter(MerchantAdapter):
                     self.ctx.http.stat(mk).errors.append(f"{type(e).__name__}: {e}")
 
         await asyncio.gather(*(one(mk) for _, mk in due))
+
+    def _backoff(self, mk: str) -> None:
+        """Rate-limited store: retry after 5, 10, 20 ... minutes (max 4 h), resuming at the refused page."""
+        db, now = self.ctx.db, self.ctx.now
+        rs = db.source_get(f"{mk}:resume")
+        streak = int(rs.get("unchanged_streak") or 0) + 1
+        rs["unchanged_streak"] = streak
+        db.source_put(rs)
+        st = db.source_get(mk)
+        st["next_scan"] = now + min(4 * 3600, 300 * 2 ** (streak - 1))
+        db.source_put(st)
 
     async def _scan_store(self, mk: str, store: dict, emit: Emit) -> None:
         domain = store["domain"].strip().strip("/")
@@ -94,6 +117,12 @@ class ShopifyAdapter(MerchantAdapter):
                 r = await self.ctx.http.get(f"https://{domain}/products.json?limit={self.page_size}&page={page}", mk)
                 if r is None:
                     complete = page > 1
+                    if page == 1:   # 404 / robots-denied: the catalogue feed is closed - retry in 6 h
+                        st = db.source_get(mk)
+                        st["next_scan"] = self.ctx.now + 6 * 3600
+                        db.source_put(st)
+                        if "feed unavailable" not in self.ctx.http.stat(mk).errors:
+                            self.ctx.http.stat(mk).errors.append("feed unavailable")
                     break
                 try:
                     products = r.json().get("products", [])
@@ -117,6 +146,7 @@ class ShopifyAdapter(MerchantAdapter):
             raise
         if complete:
             rs["cursor"] = None
+            rs["unchanged_streak"] = 0        # 429 back-off streak
             db.source_put(rs)
             key = f"{mk}:feed"
             st = db.source_get(key)
@@ -203,6 +233,30 @@ class ShopifyAdapter(MerchantAdapter):
             if snap:
                 out.append(snap)
         return out
+
+    def _host(self, domain: str) -> str:
+        return domain.strip().strip("/").lower().removeprefix("www.")
+
+    def lead_hosts(self) -> set[str]:
+        return {self._host(s["domain"]) for s in self.stores}
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        parts = urlsplit(url)
+        m = _PRODUCT_PATH.search(parts.path)
+        host = self._host(parts.hostname or "")
+        mk = next((k for k, s in self._by_key.items() if self._host(s["domain"]) == host), None)
+        if not m or mk is None:
+            return []
+        store = self._by_key[mk]
+        domain = store["domain"].strip().strip("/")
+        r = await self.ctx.http.get(f"https://{domain}/products/{m.group(1)}.js", mk)
+        if r is None:
+            return []
+        try:
+            p = r.json()
+        except ValueError:
+            return []
+        return list(self._snapshots(mk, store, domain, p, cents=True))
 
     async def refresh(self, row: sqlite3.Row) -> ProductSnapshot | None:
         mk = row["merchant_key"]

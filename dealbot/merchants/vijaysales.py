@@ -102,6 +102,15 @@ class VijaySalesAdapter(MerchantAdapter):
             in_stock=ld.in_stock is True, brand=ld.brand, category_raw=ld.category, gtin=ld.gtin,
             model=ld.mpn, sku=ld.sku, refresh_ref=clean), True
 
+    def lead_hosts(self) -> set[str]:
+        return {"vijaysales.com"}
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        if "/p/" not in url:
+            return []
+        snap, _ = await self._fetch(strict_url(url, ()))
+        return [snap] if snap else []
+
     async def refresh(self, row: sqlite3.Row) -> ProductSnapshot | None:
         snap, _ = await self._fetch(row["refresh_ref"] or row["url"])
         return snap

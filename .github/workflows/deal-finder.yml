@@ -2,9 +2,11 @@ name: Deal Finder
 
 on:
   schedule:
-    # Every 5 minutes, GitHub's minimum (GitHub may delay scheduled runs under load). Keep scan.interval_minutes in
-    # config/config.yaml in sync. Private repositories: use "0 * * * *" (hourly) - see README.
-    - cron: "*/5 * * * *"
+    # Public repositories: each run is an always-on loop doing a cycle every 2 minutes for ~5h45m
+    # (scripts/run_loop.sh). This trigger only (re)starts the loop: while one is running, the newest trigger
+    # waits in the queue and starts the moment the loop ends (older queued triggers show as "cancelled").
+    # Private repositories run one cycle per trigger instead, throttled to the free-minutes budget.
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -22,7 +24,8 @@ permissions:
   contents: write
   actions: write
 
-# Never run two executions at once: they would race on the persisted state.
+# Never run two executions at once: they would race on the persisted state. A manual run waits until the
+# running loop ends - cancel the running loop in the Actions tab to start it sooner (state is saved on cancel).
 concurrency:
   group: deal-finder
   cancel-in-progress: false
@@ -35,7 +38,7 @@ env:
 jobs:
   find-deals:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 355
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -50,6 +53,18 @@ jobs:
 
       - name: Install dependencies
         run: pip install --disable-pip-version-check -q -r requirements.txt
+
+      - name: Detect repository visibility and keep the schedule alive
+        id: repo
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "visibility=$(gh api "repos/${GITHUB_REPOSITORY}" --jq .visibility)" >> "$GITHUB_OUTPUT"
+          # GitHub disables schedules after 60 days without repository activity; re-enabling resets that timer.
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/deal-finder.yml/enable" >/dev/null && echo "schedule refreshed"
+          fi
 
       - name: Restore persistent state
         id: restore
@@ -72,7 +87,10 @@ jobs:
           DEALBOT_LOCATIONS_JSON: ${{ secrets.DEALBOT_LOCATIONS_JSON }}
           DEALBOT_DRY_RUN: ${{ inputs.dry_run && 'true' || '' }}
           MERCHANTS: ${{ inputs.merchants }}
-        run: python -m dealbot run --state-dir "$STATE_DIR" --merchants "$MERCHANTS"
+          DEALBOT_REPO_VISIBILITY: ${{ steps.repo.outputs.visibility }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CYCLE_SECONDS: "120"
+        run: bash scripts/run_loop.sh
 
       - name: Save persistent state
         # Runs even if the previous step failed or was cancelled, but never when the restore failed
@@ -90,15 +108,3 @@ jobs:
           path: state/logs/
           retention-days: 3
           if-no-files-found: ignore
-
-      - name: Keep schedule alive
-        # Public repositories: GitHub disables schedules after 60 days without repository activity.
-        # Re-enabling the (already enabled) workflow once a day resets that timer.
-        if: github.event_name == 'schedule'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 15 ]; then
-            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/deal-finder.yml/enable" && echo "schedule refreshed"
-          fi

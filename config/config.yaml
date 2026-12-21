@@ -7,11 +7,12 @@
 app:
   dry_run: false                 # true = evaluate deals and log the messages, but send nothing
   log_level: INFO                # DEBUG | INFO | WARNING | ERROR
-  max_runtime_seconds: 270       # soft budget per execution: fits the 5-minute schedule (job hard timeout is 20 min)
+  max_runtime_seconds: 270       # soft budget per cycle; cycles start every 2 min, or right after a longer one
   reporting_timezone: Asia/Kolkata
 
 deals:
   min_discount_percent: 50       # Condition A threshold (verified discount, not the merchant's claim)
+  lower_tier_min_discount_percent: 30  # also post verified 30-49% drops (same group, ranked below); 0 = off
   cooldown_minutes: 180          # never re-post the same product within this window
   include_conditional_offers: true   # bank / card / membership prices (labelled in the message)
   count_cashback_in_effective_price: false   # cashback arrives later: tracked separately by default
@@ -41,12 +42,12 @@ categories:
   # General Merchandise
 
 scan:
-  interval_minutes: 5            # keep in sync with the cron in .github/workflows/deal-finder.yml
+  interval_minutes: 2            # cycle cadence of the always-on loop (scripts/run_loop.sh, CYCLE_SECONDS)
   request_timeout_seconds: 20
   max_retries: 3
   max_concurrency: 8
   default_rate_limit_per_second: 1.0
-  product_check_min_minutes: 5   # volatile products / active deals
+  product_check_min_minutes: 3   # volatile products / active deals
   product_check_max_minutes: 720 # stable products back off up to this
   source_max_interval_minutes: 240
   circuit_breaker_threshold: 5
@@ -55,6 +56,7 @@ scan:
 
 budget:
   repository_visibility: public  # public = free standard runners; private = 2,000 free minutes / month
+                                 # (the workflow detects the real visibility and overrides this)
   monthly_minutes_limit: 2000
   safety_margin_percent: 15
   overhead_seconds_per_run: 40   # checkout + setup time billed in addition to the app's own runtime
@@ -114,6 +116,35 @@ offers:
     expires_at: "2026-12-31T23:59:59+05:30"
     enabled: false
 
+# ---------------------------------------------------------------------------------------------------
+# Deal-channel LEADS. The public web previews (https://t.me/s/<channel>, no login needed) of these channels
+# are read for product links. Links are resolved through shorteners WITHOUT opening retailer pages, then
+# each product is re-fetched from the merchant's own source and must pass the normal verification. Their
+# text, prices and affiliate tags are never used or reposted. Leads to merchants without an active adapter
+# (Myntra, AJIO, ... and Amazon / Flipkart until their API keys are added) are only counted in the summary.
+leads:
+  enabled: true
+  scan_interval_minutes: 4       # per channel; quiet channels back off up to 4x
+  max_links_per_run: 40
+  max_post_age_hours: 12
+  rate_limit_per_second: 0.5     # t.me preview pages
+  channels:
+    - Online_Shopping_Offers_Live
+    - icoolzTricks
+    - couponbazi
+    - popcorndeal
+    - lootping
+    - dealboxnew
+    - OMGDeals
+    - lootalerts
+    - extrape
+    - desidime
+    - dealspoint
+    - bigtricksin
+    - Coolzdeals
+    - GrabOnIndiaOfficial
+    - realearnkaro
+
 merchants:
   # ---------------- Group 1: online shopping -----------------------------------------------
   shopify:
@@ -123,7 +154,7 @@ merchants:
     page_size: 250
     max_pages_per_store: 8
     scan_interval_minutes: 30    # adaptive: grows while a store's catalogue is unchanged
-    store_concurrency: 2         # on HTTP 429 all stores pause and resume from the same page next run
+    store_concurrency: 2         # HTTP 429: that store backs off; 2+ stores limited in one cycle = all pause
     stores:
       - {id: boat, name: boAt, domain: boat-lifestyle.com, category: Electronics}
       - {id: noise, name: Noise, domain: gonoise.com, category: Electronics}
@@ -162,6 +193,65 @@ merchants:
       - {id: sleepyowl, name: Sleepy Owl, domain: sleepyowl.co, category: "Snacks & Beverages"}
       - {id: bluetokai, name: Blue Tokai, domain: bluetokaicoffee.com, category: "Snacks & Beverages"}
       - {id: ragecoffee, name: Rage Coffee, domain: www.ragecoffee.com, category: "Snacks & Beverages"}
+      # added 2026-12-21: Shopify-hosted (confirmed by Shopify's edge); a store whose catalogue feed is closed
+      # backs off for 6 h and shows 'feed unavailable' in the run summary
+      - {id: crossbeats, name: Crossbeats, domain: www.crossbeats.in, category: Electronics}
+      - {id: hammer, name: Hammer, domain: www.hammeronline.in, category: Electronics}
+      - {id: atomberg, name: Atomberg, domain: www.atomberg.com, category: Home Appliances}
+      - {id: duroflex, name: Duroflex, domain: www.duroflexworld.com, category: Furniture}
+      - {id: solara, name: Solara, domain: www.solara.in, category: Kitchen Appliances}
+      - {id: chumbak, name: Chumbak, domain: www.chumbak.com, category: General Merchandise}
+      - {id: dotandkey, name: "Dot & Key", domain: www.dotandkey.com, category: "Beauty & Personal Care"}
+      - {id: foxtale, name: Foxtale, domain: foxtale.in, category: "Beauty & Personal Care"}
+      - {id: deconstruct, name: Deconstruct, domain: thedeconstruct.in, category: "Beauty & Personal Care"}
+      - {id: aqualogica, name: Aqualogica, domain: www.aqualogica.in, category: "Beauty & Personal Care"}
+      - {id: bblunt, name: BBLUNT, domain: www.bblunt.com, category: "Beauty & Personal Care"}
+      - {id: swissbeauty, name: Swiss Beauty, domain: www.swissbeauty.in, category: "Beauty & Personal Care"}
+      - {id: fixderma, name: Fixderma, domain: www.fixderma.com, category: "Beauty & Personal Care"}
+      - {id: skinkraft, name: SkinKraft, domain: www.skinkraft.com, category: "Beauty & Personal Care"}
+      - {id: juicychemistry, name: Juicy Chemistry, domain: www.juicychemistry.com, category: "Beauty & Personal Care"}
+      - {id: earthrhythm, name: Earth Rhythm, domain: www.earthrhythm.com, category: "Beauty & Personal Care"}
+      - {id: vilvah, name: Vilvah, domain: www.vilvah.com, category: "Beauty & Personal Care"}
+      - {id: arata, name: Arata, domain: www.arata.in, category: "Beauty & Personal Care"}
+      - {id: letsshave, name: LetsShave, domain: www.letsshave.com, category: "Beauty & Personal Care"}
+      - {id: urbangabru, name: Urban Gabru, domain: www.urbangabru.in, category: "Beauty & Personal Care"}
+      - {id: soulflower, name: Soulflower, domain: www.soulflower.in, category: "Beauty & Personal Care"}
+      - {id: rasluxury, name: RAS Luxury Oils, domain: www.rasluxuryoils.com, category: "Beauty & Personal Care"}
+      - {id: inatur, name: Inatur, domain: www.inatur.in, category: "Beauty & Personal Care"}
+      - {id: upakarna, name: Upakarna, domain: www.upakarna.com, category: "Beauty & Personal Care"}
+      - {id: traya, name: Traya, domain: traya.health, category: "Health & Wellness"}
+      - {id: fastandup, name: "Fast&Up", domain: www.fastandup.in, category: "Health & Wellness"}
+      - {id: asitis, name: AS-IT-IS Nutrition, domain: www.asitisnutrition.com, category: "Health & Wellness"}
+      - {id: healthfactory, name: The Health Factory, domain: www.thehealthfactory.in, category: "Health & Wellness"}
+      - {id: happilo, name: Happilo, domain: happilo.com, category: "Snacks & Beverages"}
+      - {id: anveshan, name: Anveshan, domain: www.anveshan.farm, category: Grocery}
+      - {id: vahdam, name: Vahdam, domain: www.vahdamteas.in, category: "Snacks & Beverages"}
+      - {id: nutriorg, name: Nutriorg, domain: www.nutriorg.com, category: Grocery}
+      - {id: nourishorganics, name: Nourish Organics, domain: www.nourishorganics.in, category: "Snacks & Beverages"}
+      - {id: nicobar, name: Nicobar, domain: www.nicobar.com, category: Fashion}
+      - {id: bummer, name: Bummer, domain: www.bummer.in, category: Fashion}
+      - {id: suta, name: Suta, domain: www.suta.in, category: Fashion}
+      - {id: urbanmonkey, name: Urban Monkey, domain: www.urbanmonkey.com, category: Fashion}
+      - {id: bearhouse, name: The Bear House, domain: www.thebearhouse.com, category: Fashion}
+      - {id: powerlook, name: Powerlook, domain: www.powerlook.in, category: Fashion}
+      - {id: offduty, name: Offduty, domain: offduty.in, category: Fashion}
+      - {id: berrylush, name: Berrylush, domain: www.berrylush.com, category: Fashion}
+      - {id: salty, name: Salty, domain: www.salty.co.in, category: Fashion}
+      - {id: wforwoman, name: W for Woman, domain: www.wforwoman.com, category: Fashion}
+      - {id: zouk, name: Zouk, domain: www.zouk.co.in, category: Fashion}
+      - {id: dennislingo, name: Dennis Lingo, domain: www.dennislingo.com, category: Fashion}
+      - {id: andamen, name: Andamen, domain: www.andamen.com, category: Fashion}
+      - {id: blissclub, name: BlissClub, domain: www.blissclub.com, category: Fashion}
+      - {id: campussutra, name: Campus Sutra, domain: www.campussutra.com, category: Fashion}
+      - {id: freakins, name: Freakins, domain: www.freakins.com, category: Fashion}
+      - {id: nuuk, name: Nuuk, domain: www.nuuk.in, category: Fashion}
+      - {id: frenchie, name: Frenchie, domain: www.frenchiewear.com, category: Fashion}
+      - {id: johnjacobs, name: John Jacobs, domain: www.johnjacobseyewear.com, category: Fashion}
+      - {id: uppercase, name: Uppercase, domain: www.uppercase.co.in, category: Fashion}
+      - {id: wildhorn, name: WildHorn, domain: www.wildhorn.in, category: Fashion}
+      - {id: hidesign, name: Hidesign, domain: www.hidesign.com, category: Fashion}
+      - {id: mochi, name: Mochi, domain: www.mochishoes.com, category: Footwear}
+      - {id: redtape, name: Red Tape, domain: www.redtape.com, category: Footwear}
 
   croma:
     enabled: true

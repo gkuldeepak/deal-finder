@@ -52,6 +52,7 @@ class VerificationCfg:
 @dataclass
 class DealsCfg:
     min_discount_percent: float = 50
+    lower_tier_min_discount_percent: float = 0   # 0 = off; e.g. 30 also posts verified 30-49% drops
     cooldown_minutes: int = 180
     include_conditional_offers: bool = True
     count_cashback_in_effective_price: bool = False
@@ -161,6 +162,18 @@ class OfferCfg:
 
 
 @dataclass
+class LeadsCfg:
+    """Public deal channels used as LEADS only: every product is re-fetched from the merchant's own permitted
+    source and must pass the normal verification before anything is posted."""
+    enabled: bool = False
+    channels: list[str] = field(default_factory=list)
+    scan_interval_minutes: float = 4
+    max_links_per_run: int = 40
+    max_post_age_hours: float = 12
+    rate_limit_per_second: float = 0.5
+
+
+@dataclass
 class Config:
     app: AppCfg = field(default_factory=AppCfg)
     deals: DealsCfg = field(default_factory=DealsCfg)
@@ -171,6 +184,7 @@ class Config:
     telegram: TelegramCfg = field(default_factory=TelegramCfg)
     locations: list[LocationCfg] = field(default_factory=list)
     offers: list[OfferCfg] = field(default_factory=list)
+    leads: LeadsCfg = field(default_factory=LeadsCfg)
     merchants: dict[str, dict[str, Any]] = field(default_factory=dict)
     source_path: str = ""
 
@@ -283,6 +297,10 @@ def load_config(path: str | Path) -> Config:
     dry = _env_bool("DEALBOT_DRY_RUN")
     if dry is not None:
         cfg.app.dry_run = dry
+    vis = os.environ.get("DEALBOT_REPO_VISIBILITY", "").strip().lower()
+    if vis in ("public", "private", "internal"):
+        # detected by the workflow from the GitHub API: overrides budget.repository_visibility
+        cfg.budget.repository_visibility = "public" if vis == "public" else "private"
     lvl = os.environ.get("DEALBOT_LOG_LEVEL", "").strip()
     if lvl:
         cfg.app.log_level = lvl
@@ -295,12 +313,14 @@ def validate(cfg: Config) -> None:
     d = cfg.deals
     if not 1 <= d.min_discount_percent <= 95:
         errs.append("deals.min_discount_percent must be between 1 and 95")
+    if d.lower_tier_min_discount_percent and not 1 <= d.lower_tier_min_discount_percent < d.min_discount_percent:
+        errs.append("deals.lower_tier_min_discount_percent must be 0 (off) or between 1 and min_discount_percent")
     if d.cooldown_minutes < 1:
         errs.append("deals.cooldown_minutes must be >= 1")
     if d.max_notifications_per_run < 0:
         errs.append("deals.max_notifications_per_run must be >= 0")
-    if cfg.scan.interval_minutes < 5:
-        errs.append("scan.interval_minutes must be >= 5 (GitHub's minimum schedule interval)")
+    if cfg.scan.interval_minutes < 2:
+        errs.append("scan.interval_minutes must be >= 2")
     if cfg.scan.max_concurrency < 1 or cfg.scan.max_concurrency > 64:
         errs.append("scan.max_concurrency must be 1..64")
     if cfg.budget.repository_visibility not in ("public", "private"):
@@ -325,6 +345,10 @@ def validate(cfg: Config) -> None:
         if o.id in oids:
             errs.append(f"offers.{o.id}: duplicate id")
         oids.add(o.id)
+    import re as _re
+    for ch in cfg.leads.channels:
+        if not _re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", str(ch)):
+            errs.append(f"leads.channels: '{ch}' is not a public channel username")
     for key, m in cfg.merchants.items():
         if not isinstance(m, dict):
             errs.append(f"merchants.{key}: expected a mapping")

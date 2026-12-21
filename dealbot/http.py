@@ -183,6 +183,34 @@ class HttpClient:
         return rp.can_fetch(self.user_agent, url)
 
     # ---- requests -------------------------------------------------------------------------
+    async def peek(self, url: str, merchant: str, max_bytes: int = 20000) -> tuple[int, str | None, str] | None:
+        """One GET hop WITHOUT following redirects (used to resolve link shorteners).
+        Returns (status, Location header, first max_bytes of the body) or None (robots denied / network error)."""
+        if self.is_open(merchant):
+            raise MerchantUnavailable(f"{merchant}: circuit open")
+        st = self.stat(merchant)
+        if not await self.allowed(url):
+            st.robots_denied += 1
+            return None
+        await self._limiter(merchant).wait()
+        st.requests += 1
+        try:
+            async with self._sem:
+                async with self.client.stream("GET", url, follow_redirects=False) as resp:
+                    body = b""
+                    if not resp.is_redirect:
+                        async for chunk in resp.aiter_bytes():
+                            body += chunk
+                            if len(body) >= max_bytes:
+                                break
+                    st.ok += 1
+                    return resp.status_code, resp.headers.get("location"), body[:max_bytes].decode("utf-8", "replace")
+        except httpx.HTTPError as e:
+            st.failures += 1
+            if type(e).__name__ not in st.errors:
+                st.errors.append(type(e).__name__)
+            return None
+
     async def request(self, method: str, url: str, merchant: str, *, cache_key: str | None = None,
                       headers: dict[str, str] | None = None, json_body=None, data=None,
                       check_robots: bool = True, allow_404: bool = True) -> FetchResult | None:

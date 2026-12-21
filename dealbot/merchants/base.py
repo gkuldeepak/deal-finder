@@ -81,6 +81,20 @@ class MerchantAdapter(abc.ABC):
             if snap is not None:
                 emit(snap)
 
+    # ---- deal-channel leads ---------------------------------------------------------------------
+    def lead_hosts(self) -> set[str]:
+        """Hostnames (without "www.") whose product URLs this adapter can verify through its own source."""
+        return set()
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        """Fetch the product behind a lead URL from this adapter's own permitted source. [] = not a product URL."""
+        return []
+
+    def known_row(self, merchant_key: str, merchant_product_id: str) -> sqlite3.Row | None:
+        return self.ctx.db.conn.execute(
+            "SELECT * FROM products WHERE merchant_key=? AND merchant_product_id=? ORDER BY id LIMIT 1",
+            (merchant_key, merchant_product_id)).fetchone()
+
     # ---- adaptive source scheduling -----------------------------------------------------------
     def source_due(self, skey: str) -> bool:
         st = self.ctx.db.source_get(skey)

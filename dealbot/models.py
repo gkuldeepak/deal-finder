@@ -14,6 +14,7 @@ OFFER_KINDS = {"coupon", "auto_coupon", "promo", "bank", "cashback"}
 
 DEAL_DISCOUNT = "DISCOUNT"          # Condition A: verified effective discount >= threshold
 DEAL_TRACKED_LOW = "TRACKED_LOW"    # Condition B: lowest price since tracking began
+DEAL_DISCOUNT_LOWER = "DISCOUNT_LOWER"  # optional lower tier: verified discount between the two thresholds
 
 
 @dataclass

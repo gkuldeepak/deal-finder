@@ -7,7 +7,9 @@ Requests are rate limited conservatively; if Croma ever blocks the bot the circu
 """
 from __future__ import annotations
 
+import re
 import sqlite3
+from urllib.parse import urlsplit
 
 from ..models import ProductSnapshot
 from ..normalize import strict_url, to_price
@@ -83,6 +85,34 @@ class CromaAdapter(MerchantAdapter):
             listed_price=listed if listed and listed > price else None, in_stock=bool(p.get("stockFlag")),
             brand=p.get("manufacturer"), category_raw=cat_name, sku=str(p["code"]),
             refresh_ref=p["url"], extra={"message": p.get("productMessage")})
+
+    def lead_hosts(self) -> set[str]:
+        return {"croma.com"}
+
+    async def lead(self, url: str) -> list[ProductSnapshot]:
+        m = re.search(r"/p/(\d+)", urlsplit(url).path)
+        if not m:
+            return []
+        row = self.known_row(self.key, m.group(1))
+        if row is not None:
+            snap = await self.refresh(row)
+            return [snap] if snap else []
+        clean = strict_url(url, ())
+        r = await self.ctx.http.get(clean, self.key)
+        if r is None:
+            return []
+        lds = [x for x in jsonld.products(r.text) if x.price and x.name]
+        if not lds:
+            return []
+        ld, html = lds[0], r.text
+        if ld.name.lower().startswith("refurbished"):
+            return []
+        oos = ("Notify Me" in html) or ("Out of Stock" in html) or ("Currently Unavailable" in html)
+        return [ProductSnapshot(
+            merchant_key=self.key, merchant_name="Croma", group=self.group, merchant_product_id=m.group(1),
+            name=ld.name, url=clean, selling_price=ld.price, listed_price=None,
+            in_stock=(ld.in_stock is not False) and not oos, brand=ld.brand, category_raw=ld.category,
+            sku=m.group(1), refresh_ref=urlsplit(clean).path)]
 
     async def refresh(self, row: sqlite3.Row) -> ProductSnapshot | None:
         r = await self.ctx.http.get(row["url"], self.key)
