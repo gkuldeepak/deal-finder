@@ -230,7 +230,7 @@ To enable Amazon or Flipkart, also set `enabled: true` under `merchants.amazon` 
 
 1. Open the **Actions** tab. If asked, click **I understand my workflows, go ahead and enable them**.
 2. Click **Deal Finder → Run workflow**, tick **Dry run**, then **Run workflow**. After 2–3 minutes, open the run: the job summary shows products scanned per merchant.
-3. Run it again **without** dry run. From then on the schedule starts the always-on job automatically (a cycle every 2 minutes in a public repository).
+3. Run it again **without** dry run. In a public repository this starts the always-on loop (a cycle every 2 minutes), which keeps restarting itself.
 
 **Expect a quiet first week.** On day one the bot has no history, so it cannot yet verify discounts (that needs 48 hours of observations). It cannot report "lowest since tracking" until 7 days have passed. Deals start appearing after about 2 days and increase as the history grows. This is deliberate: it prevents fake "90% off" posts.
 
@@ -258,11 +258,11 @@ Croma prices are PIN-code specific too: set `merchants.croma.pincode`.
 
 GitHub cannot schedule workflows more often than every 5 minutes, so the 2-minute cadence comes from an **always-on job**:
 
-* The cron (`*/30 * * * *` in `.github/workflows/deal-finder.yml`) starts a job that runs `scripts/run_loop.sh`. The loop runs one cycle (`python -m dealbot run`) every `CYCLE_SECONDS` (120), or straight after a cycle that took longer, for ~5 h 45 min. GitHub stops jobs at 6 hours.
+* A job runs `scripts/run_loop.sh`. It is started by **Run workflow** (manual), by the job before it, or by the cron (`*/30 * * * *`) as a fallback. GitHub's scheduler is often hours late for frequent schedules, so a loop that runs its full time starts the next loop itself. The loop runs one cycle (`python -m dealbot run`) every `CYCLE_SECONDS` (120), or straight after a cycle that took longer, for ~5 h 45 min. GitHub stops jobs at 6 hours.
 * While a loop runs, the newest scheduled trigger waits in the concurrency queue and starts the moment the loop ends, so there is no gap. Older queued triggers show as **cancelled** in the Actions tab; that is expected.
 * The state is pushed every 10 minutes, right after any cycle that sent a notification, and at the end (also when the job is cancelled).
 * The loop only runs in **public** repositories (free runners). The workflow detects the visibility itself; in a private repository each trigger runs a single cycle and the minute budget applies (see [Free-tier usage](#free-tier-usage-and-limits)).
-* Manual runs (**Run workflow**), dry runs and merchant-filtered runs do a single cycle. A manual run waits until the running loop ends; cancel the running loop in the Actions tab to start it sooner.
+* **Run workflow** (manual) starts the loop. Dry runs and merchant-filtered runs do a single cycle. A manual run waits until the running loop ends; cancel the running loop in the Actions tab to start it sooner.
 * Faster cycles do not mean hammering the stores. Each store's full catalogue is still re-read at most every 30 minutes (`scan_interval_minutes`). Cycles pick up whichever stores, pages, products and channel posts are due.
 * **Adaptive scanning** inside each cycle:
   * Stores whose catalogue is unchanged are re-scanned less often (`scan_interval_minutes` grows up to `source_max_interval_minutes`).

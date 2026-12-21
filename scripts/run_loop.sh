@@ -5,8 +5,9 @@
 # from this loop. The job stops itself after LOOP_SECONDS (GitHub kills jobs at 6 hours); the next queued
 # scheduled run then starts straight away and continues from the saved state.
 #
-# Only PUBLIC repositories loop (standard runners are free there). Private repositories, manual runs, dry runs
-# and merchant-filtered runs execute a single cycle.
+# Only PUBLIC repositories loop (standard runners are free there). Private repositories, dry runs and
+# merchant-filtered runs execute a single cycle. When the loop runs its full time it sets the step output
+# relaunch=true, and the workflow starts the next loop itself (GitHub's scheduler is often hours late).
 set -uo pipefail
 
 : "${STATE_DIR:=state}"
@@ -20,8 +21,7 @@ single() {
   python -m dealbot run --state-dir "$STATE_DIR" ${MERCHANTS:+--merchants "$MERCHANTS"}
 }
 
-if [ "$VIS" != "public" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ -n "${MERCHANTS:-}" ] \
-   || [ -n "${DEALBOT_DRY_RUN:-}" ]; then
+if [ "$VIS" != "public" ] || [ -n "${MERCHANTS:-}" ] || [ -n "${DEALBOT_DRY_RUN:-}" ]; then
   [ "$VIS" != "public" ] && echo "::notice::Repository visibility is '$VIS': running a single cycle (the always-on loop needs a public repository to stay free)."
   single
   exit $?
@@ -78,4 +78,6 @@ if [ -n "$SUMMARY_FILE" ]; then
   } >> "$SUMMARY_FILE"
 fi
 [ $failures -ge 3 ] && exit 1
+# completed the full loop time: ask the workflow to start the next loop straight away
+[ $((SECONDS - start)) -ge $((LOOP - CYCLE)) ] && [ -n "${GITHUB_OUTPUT:-}" ] && echo "relaunch=true" >> "$GITHUB_OUTPUT"
 exit 0

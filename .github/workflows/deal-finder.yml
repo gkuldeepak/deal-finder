@@ -26,6 +26,7 @@ permissions:
 
 # Never run two executions at once: they would race on the persisted state. A manual run waits until the
 # running loop ends - cancel the running loop in the Actions tab to start it sooner (state is saved on cancel).
+# A finished loop starts the next one itself (workflow_dispatch via GITHUB_TOKEN is allowed to trigger runs).
 concurrency:
   group: deal-finder
   cancel-in-progress: false
@@ -99,6 +100,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash scripts/state_save.sh
+
+      - name: Start the next loop
+        if: success() && steps.run.outputs.relaunch == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deal-finder.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" && echo "next loop queued"
 
       - name: Upload execution log
         if: always()
